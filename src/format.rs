@@ -5,7 +5,7 @@
 /// # Examples
 ///
 /// ```
-/// use pcinfo::format::format_bytes;
+/// use sysneko::format::format_bytes;
 ///
 /// assert_eq!(format_bytes(512), "512 B");
 /// assert_eq!(format_bytes(1536), "1.5 KB");
@@ -31,7 +31,7 @@ pub fn format_bytes(bytes: u64) -> String {
 /// # Examples
 ///
 /// ```
-/// use pcinfo::format::format_speed;
+/// use sysneko::format::format_speed;
 ///
 /// assert_eq!(format_speed(2048.0), "2.0 KB/s");
 /// assert_eq!(format_speed(-5.0), "0 B/s");
@@ -50,7 +50,7 @@ pub fn format_speed(bytes_per_sec: f64) -> String {
 /// # Examples
 ///
 /// ```
-/// use pcinfo::format::format_temperature;
+/// use sysneko::format::format_temperature;
 ///
 /// assert_eq!(format_temperature(42.56), "42.6 °C");
 /// ```

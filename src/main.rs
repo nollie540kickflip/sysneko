@@ -17,7 +17,7 @@ fn main() {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
 
-    let mutex_name: Vec<u16> = "_PCINFO_WIDGET_MUTEX\0".encode_utf16().collect();
+    let mutex_name: Vec<u16> = "_SYSNEKO_WIDGET_MUTEX\0".encode_utf16().collect();
     // SAFETY: `mutex_name` is a valid NUL-terminated UTF-16 string living across the call.
     let mutex_handle = unsafe { CreateMutexW(None, true, PCWSTR(mutex_name.as_ptr())) };
     let Ok(handle) = mutex_handle else {
@@ -44,6 +44,6 @@ fn main() {
 
 #[cfg(not(windows))]
 fn main() {
-    println!("pcinfo is a Windows system tray status widget.");
+    println!("sysneko is a Windows system tray status widget.");
     println!("Build for Windows with: cargo build --release --target x86_64-pc-windows-gnu");
 }

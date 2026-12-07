@@ -16,11 +16,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RIGHTALIGN, TrackPopupMenu, WM_NULL,
 };
 
-use pcinfo::icon::{
+use sysneko::icon::{
     CAT_FRAME_COUNT, ICON_SIZE, LoadTier, TrayIconStyle, render_cat_frame_rgba,
     render_tray_icon_rgba,
 };
-use pcinfo::theme::ThemeMode;
+use sysneko::theme::ThemeMode;
 use crate::ui::{
     CMD_EXIT, CMD_TOGGLE_ICON_STYLE, CMD_TOGGLE_PIN, CMD_TOGGLE_WIDGET, WM_APP_TRAY_EVENT,
 };

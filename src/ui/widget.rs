@@ -29,21 +29,21 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOPMOST, WS_POPUP,
 };
 
-use pcinfo::format::{format_bytes, format_speed, format_temperature};
-use pcinfo::icon::{
+use sysneko::format::{format_bytes, format_speed, format_temperature};
+use sysneko::icon::{
     CAT_FRAME_COUNT, CAT_GRID_SIZE, LoadTier, TrayIconStyle, calculate_animation_interval_ms,
     render_cat_frame_pixels,
 };
-use pcinfo::metrics::{StorageInfo, SystemSnapshot};
-use pcinfo::metrics::windows::CollectorHandle;
-use pcinfo::theme::{ColorPalette, Rgb, ThemeMode, detect_app_theme, detect_system_tray_theme};
+use sysneko::metrics::{StorageInfo, SystemSnapshot};
+use sysneko::metrics::windows::CollectorHandle;
+use sysneko::theme::{ColorPalette, Rgb, ThemeMode, detect_app_theme, detect_system_tray_theme};
 use crate::ui::tray::TrayIcon;
 use crate::ui::{
     CMD_EXIT, CMD_TOGGLE_ICON_STYLE, CMD_TOGGLE_PIN, CMD_TOGGLE_WIDGET, TIMER_ANIMATION,
     WM_APP_METRICS_UPDATED, WM_APP_TRAY_EVENT,
 };
 
-const WINDOW_CLASS: &str = "PcInfoStatusWidgetClass\0";
+const WINDOW_CLASS: &str = "SysnekoStatusWidgetClass\0";
 const LOGICAL_WIDTH: i32 = 310;
 
 struct AppState {
@@ -447,7 +447,7 @@ pub fn run_app() -> windows::core::Result<()> {
 
         RegisterClassExW(&wc);
 
-        let title_wide: Vec<u16> = "PC Info\0".encode_utf16().collect();
+        let title_wide: Vec<u16> = "sysneko\0".encode_utf16().collect();
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             PCWSTR(class_wide.as_ptr()),
@@ -477,7 +477,7 @@ pub fn run_app() -> windows::core::Result<()> {
             initial_style,
             0.0,
             taskbar_theme,
-            "PC Info: Initializing...",
+            "sysneko: Initializing...",
         );
 
         let state = Box::new(AppState {
@@ -827,7 +827,7 @@ unsafe fn draw_header(
 
         draw_text(
             ctx.hdc,
-            "PC Info",
+            "sysneko",
             RECT {
                 left: pad + cat_size + (8.0 * ctx.scale).round() as i32,
                 top: y,

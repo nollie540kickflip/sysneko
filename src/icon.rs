@@ -32,7 +32,7 @@ impl LoadTier {
     /// # Examples
     ///
     /// ```
-    /// use pcinfo::icon::LoadTier;
+    /// use sysneko::icon::LoadTier;
     ///
     /// assert_eq!(LoadTier::from_percent(30.0), LoadTier::Normal);
     /// assert_eq!(LoadTier::from_percent(75.0), LoadTier::High);
@@ -55,7 +55,7 @@ impl LoadTier {
 /// # Examples
 ///
 /// ```
-/// use pcinfo::icon::calculate_animation_interval_ms;
+/// use sysneko::icon::calculate_animation_interval_ms;
 ///
 /// assert_eq!(calculate_animation_interval_ms(0.0), 420);
 /// assert_eq!(calculate_animation_interval_ms(50.0), 42);

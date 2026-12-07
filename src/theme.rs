@@ -25,7 +25,7 @@ impl Rgb {
     /// # Examples
     ///
     /// ```
-    /// use pcinfo::theme::Rgb;
+    /// use sysneko::theme::Rgb;
     ///
     /// assert_eq!(Rgb::new(0x12, 0x34, 0x56).to_colorref(), 0x0056_3412);
     /// ```
