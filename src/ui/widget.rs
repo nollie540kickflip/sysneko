@@ -19,21 +19,26 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GWLP_USERDATA, GetClientRect, GetMessageW, GetWindowLongPtrW, IDC_ARROW, LoadCursorW, MSG,
-    PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SPI_GETWORKAREA,
-    SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, WA_INACTIVE, WM_ACTIVATE,
-    WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONUP, WM_PAINT, WM_RBUTTONUP,
-    WM_SETTINGCHANGE, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GWLP_USERDATA, GetClientRect, GetMessageW, GetWindowLongPtrW, IDC_ARROW, KillTimer,
+    LoadCursorW, MSG, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SPI_GETWORKAREA,
+    SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage,
+    WA_INACTIVE, WM_ACTIVATE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONUP,
+    WM_PAINT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::format::{format_bytes, format_speed, format_temperature};
+use crate::icon::{
+    CAT_FRAME_COUNT, CAT_GRID_SIZE, TrayIconStyle, calculate_animation_interval_ms, cat_frame_grid,
+};
 use crate::metrics::SystemSnapshot;
 use crate::metrics::windows::CollectorHandle;
 use crate::theme::{ColorPalette, Rgb, ThemeMode, detect_app_theme, detect_system_tray_theme};
 use crate::ui::tray::TrayIcon;
 use crate::ui::{
-    CMD_EXIT, CMD_TOGGLE_PIN, CMD_TOGGLE_WIDGET, WM_APP_METRICS_UPDATED, WM_APP_TRAY_EVENT,
+    CMD_EXIT, CMD_TOGGLE_ICON_STYLE, CMD_TOGGLE_PIN, CMD_TOGGLE_WIDGET, TIMER_ANIMATION,
+    WM_APP_METRICS_UPDATED, WM_APP_TRAY_EVENT,
 };
 
 const WINDOW_CLASS: &str = "PcInfoStatusWidgetClass\0";
@@ -45,6 +50,9 @@ struct AppState {
     tray: TrayIcon,
     app_theme: ThemeMode,
     taskbar_theme: ThemeMode,
+    icon_style: TrayIconStyle,
+    cat_frame: usize,
+    animation_interval_ms: u32,
     visible: bool,
     pinned: bool,
     last_auto_hide: Option<Instant>,
@@ -181,8 +189,13 @@ impl AppState {
         self.taskbar_theme = detect_system_tray_theme();
         self.apply_dwm_attributes();
         let snap = self.current_snapshot();
-        self.tray
-            .update(snap.cpu.total, self.taskbar_theme, &snap.tooltip_text());
+        self.tray.update(
+            self.icon_style,
+            self.cat_frame,
+            snap.cpu.total,
+            self.taskbar_theme,
+            &snap.tooltip_text(),
+        );
         if self.visible {
             unsafe {
                 let _ = InvalidateRect(self.hwnd, None, BOOL(0));
@@ -192,14 +205,60 @@ impl AppState {
 
     fn on_metrics_updated(&mut self) {
         let snap = self.current_snapshot();
-        self.tray
-            .update(snap.cpu.total, self.taskbar_theme, &snap.tooltip_text());
+        let new_interval = calculate_animation_interval_ms(snap.cpu.total);
+        if new_interval != self.animation_interval_ms {
+            self.animation_interval_ms = new_interval;
+            unsafe {
+                let _ = SetTimer(self.hwnd, TIMER_ANIMATION, new_interval, None);
+            }
+        }
+        self.tray.update(
+            self.icon_style,
+            self.cat_frame,
+            snap.cpu.total,
+            self.taskbar_theme,
+            &snap.tooltip_text(),
+        );
         if self.visible {
             self.reposition_window(&snap);
             unsafe {
                 let _ = InvalidateRect(self.hwnd, None, BOOL(0));
             }
         }
+    }
+
+    fn on_animation_tick(&mut self) {
+        self.cat_frame = (self.cat_frame + 1) % CAT_FRAME_COUNT;
+        if self.icon_style == TrayIconStyle::Cat {
+            self.tray.set_cat_frame(self.cat_frame);
+        }
+        if self.visible {
+            let scale = self.dpi_scale();
+            let header_rect = RECT {
+                left: 0,
+                top: 0,
+                right: (LOGICAL_WIDTH as f32 * scale).round() as i32,
+                bottom: (42.0 * scale).round() as i32,
+            };
+            unsafe {
+                let _ = InvalidateRect(self.hwnd, Some(&header_rect), BOOL(0));
+            }
+        }
+    }
+
+    fn toggle_icon_style(&mut self) {
+        self.icon_style = match self.icon_style {
+            TrayIconStyle::Cat => TrayIconStyle::Gauge,
+            TrayIconStyle::Gauge => TrayIconStyle::Cat,
+        };
+        let snap = self.current_snapshot();
+        self.tray.update(
+            self.icon_style,
+            self.cat_frame,
+            snap.cpu.total,
+            self.taskbar_theme,
+            &snap.tooltip_text(),
+        );
     }
 
     fn paint(&mut self) {
@@ -236,13 +295,28 @@ impl AppState {
             let card_w = width - pad * 2;
             let mut y = (10.0 * scale).round() as i32;
 
-            // Header
+            // Header (running cat sprite + title + pin button)
             let header_h = (26.0 * scale).round() as i32;
+            let cat_size = (22.0 * scale).round() as i32;
+            let cat_color = if snap.cpu.total >= 70.0 {
+                palette.load_color(snap.cpu.total)
+            } else {
+                palette.text_primary
+            };
+            draw_cat_sprite(
+                mem_dc,
+                self.cat_frame,
+                pad,
+                y + (header_h - cat_size) / 2,
+                cat_size,
+                cat_color,
+            );
+
             draw_text(
                 mem_dc,
                 "PC Info",
                 RECT {
-                    left: pad,
+                    left: pad + cat_size + (8.0 * scale).round() as i32,
                     top: y,
                     right: width - pad - (70.0 * scale).round() as i32,
                     bottom: y + header_h,
@@ -546,8 +620,16 @@ pub fn run_app() -> windows::core::Result<()> {
         let snapshot = Arc::new(Mutex::new(SystemSnapshot::default()));
         let app_theme = detect_app_theme();
         let taskbar_theme = detect_system_tray_theme();
+        let initial_style = TrayIconStyle::Cat;
+        let initial_interval = calculate_animation_interval_ms(0.0);
 
-        let tray = TrayIcon::new(hwnd, 0.0, taskbar_theme, "PC Info: Initializing...");
+        let tray = TrayIcon::new(
+            hwnd,
+            initial_style,
+            0.0,
+            taskbar_theme,
+            "PC Info: Initializing...",
+        );
 
         let state = Box::new(AppState {
             hwnd,
@@ -555,6 +637,9 @@ pub fn run_app() -> windows::core::Result<()> {
             tray,
             app_theme,
             taskbar_theme,
+            icon_style: initial_style,
+            cat_frame: 0,
+            animation_interval_ms: initial_interval,
             visible: false,
             pinned: false,
             last_auto_hide: None,
@@ -565,6 +650,8 @@ pub fn run_app() -> windows::core::Result<()> {
 
         let state_ptr = Box::into_raw(state);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
+
+        let _ = SetTimer(hwnd, TIMER_ANIMATION, initial_interval, None);
 
         let mut collector =
             CollectorHandle::start(Arc::clone(&snapshot), hwnd, WM_APP_METRICS_UPDATED);
@@ -598,9 +685,13 @@ unsafe extern "system" fn wnd_proc(
 
         if state.taskbar_created_msg != 0 && msg == state.taskbar_created_msg {
             let snap = state.current_snapshot();
-            state
-                .tray
-                .readd(snap.cpu.total, state.taskbar_theme, &snap.tooltip_text());
+            state.tray.readd(
+                state.icon_style,
+                state.cat_frame,
+                snap.cpu.total,
+                state.taskbar_theme,
+                &snap.tooltip_text(),
+            );
             return LRESULT(0);
         }
 
@@ -610,12 +701,23 @@ unsafe extern "system" fn wnd_proc(
                 if mouse_msg == WM_LBUTTONUP {
                     state.toggle_widget();
                 } else if mouse_msg == WM_RBUTTONUP {
-                    TrayIcon::show_context_menu(hwnd, state.visible, state.pinned);
+                    TrayIcon::show_context_menu(
+                        hwnd,
+                        state.visible,
+                        state.pinned,
+                        state.icon_style,
+                    );
                 }
                 return LRESULT(0);
             }
             WM_APP_METRICS_UPDATED => {
                 state.on_metrics_updated();
+                return LRESULT(0);
+            }
+            WM_TIMER => {
+                if wparam.0 == TIMER_ANIMATION {
+                    state.on_animation_tick();
+                }
                 return LRESULT(0);
             }
             WM_COMMAND => {
@@ -630,6 +732,7 @@ unsafe extern "system" fn wnd_proc(
                             }
                         }
                     }
+                    CMD_TOGGLE_ICON_STYLE => state.toggle_icon_style(),
                     CMD_EXIT => unsafe {
                         let _ = DestroyWindow(hwnd);
                     },
@@ -679,7 +782,10 @@ unsafe extern "system" fn wnd_proc(
                 return LRESULT(0);
             }
             WM_DESTROY => {
-                unsafe { PostQuitMessage(0) };
+                unsafe {
+                    let _ = KillTimer(hwnd, TIMER_ANIMATION);
+                    PostQuitMessage(0);
+                }
                 return LRESULT(0);
             }
             _ => {}
@@ -694,6 +800,44 @@ unsafe extern "system" fn wnd_proc(
 
 fn point_in_rect(pt: POINT, r: RECT) -> bool {
     pt.x >= r.left && pt.x <= r.right && pt.y >= r.top && pt.y <= r.bottom
+}
+
+unsafe fn draw_cat_sprite(
+    hdc: HDC,
+    frame_index: usize,
+    origin_x: i32,
+    origin_y: i32,
+    target_size: i32,
+    color: Rgb,
+) {
+    let grid = cat_frame_grid(frame_index);
+    let brush = unsafe { CreateSolidBrush(COLORREF(color.to_colorref())) };
+    let grid_f = CAT_GRID_SIZE as f32;
+    let size_f = target_size as f32;
+
+    for (gy, &row_bits) in grid.iter().enumerate() {
+        let y0 = origin_y + ((gy as f32 * size_f) / grid_f).floor() as i32;
+        let y1 = origin_y + (((gy + 1) as f32 * size_f) / grid_f).ceil() as i32;
+        for gx in 0..CAT_GRID_SIZE {
+            if (row_bits & (1u16 << (15 - gx))) != 0 {
+                let x0 = origin_x + ((gx as f32 * size_f) / grid_f).floor() as i32;
+                let x1 = origin_x + (((gx + 1) as f32 * size_f) / grid_f).ceil() as i32;
+                let cell = RECT {
+                    left: x0,
+                    top: y0,
+                    right: x1.max(x0 + 1),
+                    bottom: y1.max(y0 + 1),
+                };
+                unsafe {
+                    FillRect(hdc, &cell, brush);
+                }
+            }
+        }
+    }
+
+    unsafe {
+        let _ = DeleteObject(brush);
+    }
 }
 
 unsafe fn create_ui_font(height: i32, weight: i32) -> windows::Win32::Graphics::Gdi::HFONT {

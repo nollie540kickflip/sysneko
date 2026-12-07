@@ -3,6 +3,158 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use crate::theme::{ColorPalette, Rgb, ThemeMode};
 
 pub const ICON_SIZE: usize = 32;
+pub const CAT_GRID_SIZE: usize = 16;
+pub const CAT_FRAME_COUNT: usize = 5;
+
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayIconStyle {
+    Cat,
+    Gauge,
+}
+
+/// Calculates the animation frame interval in milliseconds from CPU load (0..=100%),
+/// matching RunCat365's speed curve (500ms at idle down to 25ms at 100% load).
+pub fn calculate_animation_interval_ms(cpu_load_percent: f32) -> u32 {
+    let clamped = if cpu_load_percent.is_finite() {
+        cpu_load_percent.clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    let speed = (clamped / 5.0).max(1.0);
+    (500.0 / speed).round().clamp(25.0, 500.0) as u32
+}
+
+/// Original 5-frame 16x16 running cat silhouette (facing right).
+/// Each u16 row uses bit 15 as x=0 (left) and bit 0 as x=15 (right).
+const CAT_FRAMES: [[u16; CAT_GRID_SIZE]; CAT_FRAME_COUNT] = [
+    // Frame 0: Extended stride
+    [
+        0b0000_0000_0000_0000,
+        0b0000_0000_0000_0000,
+        0b0000_0000_0001_0010,
+        0b0000_0000_0001_1110,
+        0b0000_0000_0011_1111,
+        0b0110_0000_0011_1110,
+        0b0011_1000_0111_1100,
+        0b0000_1111_1111_1000,
+        0b0000_1111_1111_1000,
+        0b0001_1111_1111_1100,
+        0b0011_1000_0001_1110,
+        0b0110_0000_0000_0111,
+        0b1100_0000_0000_0010,
+        0b0000_0000_0000_0000,
+        0b0000_0000_0000_0000,
+        0b0000_0000_0000_0000,
+    ],
+    // Frame 1: Gathering / landing
+    [
+        0b0000_0000_0000_0000,
+        0b0000_0000_0000_0000,
+        0b0000_0000_0000_0000,
+        0b0000_0000_0001_0010,
+        0b0010_0000_0001_1110,
+        0b0011_0000_0011_1111,
+        0b0001_1000_0111_1110,
+        0b0000_1111_1111_1000,
+        0b0000_1111_1111_1000,
+        0b0000_1111_1111_1000,
+        0b0000_1100_0011_1000,
+        0b0001_1000_0001_1000,
+        0b0011_0000_0001_1100,
+        0b0000_0000_0000_0000,
+        0b0000_0000_0000_0000,
+        0b0000_0000_0000_0000,
+    ],
+    // Frame 2: Tucked / arched back
+    [
+        0b0000_0000_0000_0000,
+        0b0000_0000_0000_0000,
+        0b0000_0000_0001_0010,
+        0b0001_0000_0001_1110,
+        0b0001_1000_0011_1111,
+        0b0000_1111_1111_1110,
+        0b0000_1111_1111_1100,
+        0b0000_1111_1111_1000,
+        0b0000_0111_1111_0000,
+        0b0000_0011_1110_0000,
+        0b0000_0011_0110_0000,
+        0b0000_0110_0011_0000,
+        0b0000_0000_0000_0000,
+        0b0000_0000_0000_0000,
+        0b0000_0000_0000_0000,
+        0b0000_0000_0000_0000,
+    ],
+    // Frame 3: Push-off / springing forward
+    [
+        0b0000_0000_0000_0000,
+        0b0000_0000_0001_0010,
+        0b0000_0000_0001_1110,
+        0b0000_0000_0011_1111,
+        0b0011_0000_0111_1110,
+        0b0001_1000_1111_1100,
+        0b0000_1111_1111_1000,
+        0b0000_1111_1111_1100,
+        0b0000_1111_1100_1110,
+        0b0000_1110_0000_0110,
+        0b0001_1000_0000_0000,
+        0b0011_0000_0000_0000,
+        0b0010_0000_0000_0000,
+        0b0000_0000_0000_0000,
+        0b0000_0000_0000_0000,
+        0b0000_0000_0000_0000,
+    ],
+    // Frame 4: Airborne glide
+    [
+        0b0000_0000_0000_0000,
+        0b0000_0000_0000_0000,
+        0b0000_0000_0001_0010,
+        0b0000_0000_0001_1110,
+        0b0100_0000_0011_1111,
+        0b0111_0000_0111_1110,
+        0b0001_1111_1111_1000,
+        0b0000_1111_1111_1000,
+        0b0000_1111_1111_1100,
+        0b0001_1100_0001_1110,
+        0b0011_0000_0000_1110,
+        0b0000_0000_0000_0100,
+        0b0000_0000_0000_0000,
+        0b0000_0000_0000_0000,
+        0b0000_0000_0000_0000,
+        0b0000_0000_0000_0000,
+    ],
+];
+
+pub fn cat_frame_grid(frame_index: usize) -> &'static [u16; CAT_GRID_SIZE] {
+    &CAT_FRAMES[frame_index % CAT_FRAME_COUNT]
+}
+
+/// Renders one running cat frame as a 32x32 RGBA image (2x upscaled from 16x16 grid),
+/// colored automatically for the Windows taskbar theme.
+pub fn render_cat_frame_rgba(frame_index: usize, taskbar_theme: ThemeMode) -> Vec<u8> {
+    let fg = match taskbar_theme {
+        ThemeMode::Dark => Rgb::new(245, 245, 250),
+        ThemeMode::Light => Rgb::new(28, 28, 32),
+    };
+
+    let mut pixels = vec![0u8; ICON_SIZE * ICON_SIZE * 4];
+    let grid = cat_frame_grid(frame_index);
+
+    for (gy, &row_bits) in grid.iter().enumerate() {
+        for gx in 0..CAT_GRID_SIZE {
+            if (row_bits & (1u16 << (15 - gx))) != 0 {
+                let bx = gx * 2;
+                let by = gy * 2;
+                set_pixel(&mut pixels, bx, by, fg, 255);
+                set_pixel(&mut pixels, bx + 1, by, fg, 255);
+                set_pixel(&mut pixels, bx, by + 1, fg, 255);
+                set_pixel(&mut pixels, bx + 1, by + 1, fg, 255);
+            }
+        }
+    }
+
+    pixels
+}
 
 /// Renders a 32x32 RGBA dynamic tray icon displaying a circular load gauge and center percentage.
 pub fn render_tray_icon_rgba(load_percent: f32, taskbar_theme: ThemeMode) -> Vec<u8> {
@@ -128,11 +280,44 @@ mod tests {
         assert_ne!(icon_50_dark, icon_95_dark);
         assert_ne!(icon_50_dark, icon_50_light);
 
-        // Must contain visible pixels (non-zero alpha)
         let opaque_count = icon_50_dark
             .chunks_exact(4)
             .filter(|px| px[3] > 0)
             .count();
         assert!(opaque_count > 100);
+    }
+
+    #[test]
+    fn test_cat_frames_unique_and_themed() {
+        let dark_frames: Vec<Vec<u8>> = (0..CAT_FRAME_COUNT)
+            .map(|i| render_cat_frame_rgba(i, ThemeMode::Dark))
+            .collect();
+
+        for (i, frame) in dark_frames.iter().enumerate() {
+            assert_eq!(frame.len(), ICON_SIZE * ICON_SIZE * 4);
+            let opaque = frame.chunks_exact(4).filter(|px| px[3] == 255).count();
+            assert!(opaque >= 120, "frame {i} should have visible cat silhouette");
+        }
+
+        // Every frame should be distinct from its neighbors
+        for i in 0..CAT_FRAME_COUNT {
+            let next = (i + 1) % CAT_FRAME_COUNT;
+            assert_ne!(dark_frames[i], dark_frames[next]);
+        }
+
+        let light_frame_0 = render_cat_frame_rgba(0, ThemeMode::Light);
+        assert_ne!(dark_frames[0], light_frame_0);
+    }
+
+    #[test]
+    fn test_animation_interval_curve() {
+        assert_eq!(calculate_animation_interval_ms(0.0), 500);
+        assert_eq!(calculate_animation_interval_ms(5.0), 500);
+        assert_eq!(calculate_animation_interval_ms(25.0), 100);
+        assert_eq!(calculate_animation_interval_ms(50.0), 50);
+        assert_eq!(calculate_animation_interval_ms(100.0), 25);
+        assert_eq!(calculate_animation_interval_ms(-10.0), 500);
+        assert_eq!(calculate_animation_interval_ms(150.0), 25);
+        assert_eq!(calculate_animation_interval_ms(f32::NAN), 500);
     }
 }

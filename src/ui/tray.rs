@@ -16,59 +16,144 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RIGHTALIGN, TrackPopupMenu, WM_NULL,
 };
 
-use crate::icon::{ICON_SIZE, render_tray_icon_rgba};
+use crate::icon::{
+    CAT_FRAME_COUNT, ICON_SIZE, TrayIconStyle, render_cat_frame_rgba, render_tray_icon_rgba,
+};
 use crate::theme::ThemeMode;
-use crate::ui::{CMD_EXIT, CMD_TOGGLE_PIN, CMD_TOGGLE_WIDGET, WM_APP_TRAY_EVENT};
+use crate::ui::{
+    CMD_EXIT, CMD_TOGGLE_ICON_STYLE, CMD_TOGGLE_PIN, CMD_TOGGLE_WIDGET, WM_APP_TRAY_EVENT,
+};
 
 const TRAY_ICON_ID: u32 = 1;
 
 pub struct TrayIcon {
     hwnd: HWND,
-    current_icon: HICON,
+    cat_icons: [HICON; CAT_FRAME_COUNT],
+    gauge_icon: HICON,
+    cached_theme: ThemeMode,
     added: bool,
 }
 
 impl TrayIcon {
-    pub fn new(hwnd: HWND, load_percent: f32, taskbar_theme: ThemeMode, tooltip: &str) -> Self {
-        let icon = create_load_hicon(load_percent, taskbar_theme).unwrap_or_default();
+    pub fn new(
+        hwnd: HWND,
+        style: TrayIconStyle,
+        load_percent: f32,
+        taskbar_theme: ThemeMode,
+        tooltip: &str,
+    ) -> Self {
+        let cat_icons = build_cat_icon_cache(taskbar_theme);
+        let gauge_icon = create_load_hicon(load_percent, taskbar_theme).unwrap_or_default();
         let mut tray = Self {
             hwnd,
-            current_icon: icon,
+            cat_icons,
+            gauge_icon,
+            cached_theme: taskbar_theme,
             added: false,
         };
-        tray.add_to_shell(tooltip);
+        let initial_icon = match style {
+            TrayIconStyle::Cat => tray.cat_icons[0],
+            TrayIconStyle::Gauge => tray.gauge_icon,
+        };
+        tray.add_to_shell(initial_icon, tooltip);
         tray
     }
 
-    pub fn update(&mut self, load_percent: f32, taskbar_theme: ThemeMode, tooltip: &str) {
-        let Some(new_icon) = create_load_hicon(load_percent, taskbar_theme) else {
+    /// Lightweight frame swap for cat animation: reuses pre-cached HICON with zero allocations.
+    pub fn set_cat_frame(&self, frame_index: usize) {
+        if !self.added {
             return;
+        }
+        let icon = self.cat_icons[frame_index % CAT_FRAME_COUNT];
+        if icon.0.is_null() {
+            return;
+        }
+        let nid = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.hwnd,
+            uID: TRAY_ICON_ID,
+            uFlags: NIF_ICON,
+            hIcon: icon,
+            ..Default::default()
+        };
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+        }
+    }
+
+    pub fn update(
+        &mut self,
+        style: TrayIconStyle,
+        cat_frame: usize,
+        load_percent: f32,
+        taskbar_theme: ThemeMode,
+        tooltip: &str,
+    ) {
+        if self.cached_theme != taskbar_theme {
+            self.rebuild_cat_cache(taskbar_theme);
+        }
+
+        let icon = match style {
+            TrayIconStyle::Cat => self.cat_icons[cat_frame % CAT_FRAME_COUNT],
+            TrayIconStyle::Gauge => {
+                if let Some(new_icon) = create_load_hicon(load_percent, taskbar_theme) {
+                    destroy_hicon(self.gauge_icon);
+                    self.gauge_icon = new_icon;
+                }
+                self.gauge_icon
+            }
         };
 
-        let nid = build_notify_data(self.hwnd, new_icon, tooltip);
-        let ok = unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool() };
-        if ok {
-            destroy_hicon(self.current_icon);
-            self.current_icon = new_icon;
-        } else {
-            destroy_hicon(new_icon);
+        let nid = build_notify_data(self.hwnd, icon, tooltip);
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
         }
     }
 
-    pub fn readd(&mut self, load_percent: f32, taskbar_theme: ThemeMode, tooltip: &str) {
-        if let Some(new_icon) = create_load_hicon(load_percent, taskbar_theme) {
-            destroy_hicon(self.current_icon);
-            self.current_icon = new_icon;
+    pub fn readd(
+        &mut self,
+        style: TrayIconStyle,
+        cat_frame: usize,
+        load_percent: f32,
+        taskbar_theme: ThemeMode,
+        tooltip: &str,
+    ) {
+        if self.cached_theme != taskbar_theme {
+            self.rebuild_cat_cache(taskbar_theme);
         }
-        self.add_to_shell(tooltip);
+        let icon = match style {
+            TrayIconStyle::Cat => self.cat_icons[cat_frame % CAT_FRAME_COUNT],
+            TrayIconStyle::Gauge => {
+                if let Some(new_icon) = create_load_hicon(load_percent, taskbar_theme) {
+                    destroy_hicon(self.gauge_icon);
+                    self.gauge_icon = new_icon;
+                }
+                self.gauge_icon
+            }
+        };
+        self.add_to_shell(icon, tooltip);
     }
 
-    fn add_to_shell(&mut self, tooltip: &str) {
-        let nid = build_notify_data(self.hwnd, self.current_icon, tooltip);
+    fn rebuild_cat_cache(&mut self, taskbar_theme: ThemeMode) {
+        for icon in &mut self.cat_icons {
+            destroy_hicon(*icon);
+            *icon = HICON::default();
+        }
+        self.cat_icons = build_cat_icon_cache(taskbar_theme);
+        self.cached_theme = taskbar_theme;
+    }
+
+    fn add_to_shell(&mut self, icon: HICON, tooltip: &str) {
+        let nid = build_notify_data(self.hwnd, icon, tooltip);
         self.added = unsafe { Shell_NotifyIconW(NIM_ADD, &nid).as_bool() };
     }
 
-    pub fn show_context_menu(hwnd: HWND, widget_visible: bool, pinned: bool) {
+    pub fn show_context_menu(
+        hwnd: HWND,
+        widget_visible: bool,
+        pinned: bool,
+        icon_style: TrayIconStyle,
+    ) {
         unsafe {
             let Ok(menu) = CreatePopupMenu() else {
                 return;
@@ -90,6 +175,20 @@ impl TrayIcon {
             let pin_wide: Vec<u16> = "ピン留め（常時表示）\0".encode_utf16().collect();
             let pin_flags = MF_STRING | if pinned { MF_CHECKED } else { MF_UNCHECKED };
             let _ = AppendMenuW(menu, pin_flags, CMD_TOGGLE_PIN, PCWSTR(pin_wide.as_ptr()));
+
+            let cat_wide: Vec<u16> = "猫アニメーション\0".encode_utf16().collect();
+            let cat_flags = MF_STRING
+                | if icon_style == TrayIconStyle::Cat {
+                    MF_CHECKED
+                } else {
+                    MF_UNCHECKED
+                };
+            let _ = AppendMenuW(
+                menu,
+                cat_flags,
+                CMD_TOGGLE_ICON_STYLE,
+                PCWSTR(cat_wide.as_ptr()),
+            );
 
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
 
@@ -127,8 +226,21 @@ impl Drop for TrayIcon {
                 let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
             }
         }
-        destroy_hicon(self.current_icon);
+        for icon in self.cat_icons {
+            destroy_hicon(icon);
+        }
+        destroy_hicon(self.gauge_icon);
     }
+}
+
+fn build_cat_icon_cache(taskbar_theme: ThemeMode) -> [HICON; CAT_FRAME_COUNT] {
+    let mut cache = [HICON::default(); CAT_FRAME_COUNT];
+    for (i, slot) in cache.iter_mut().enumerate() {
+        let rgba = render_cat_frame_rgba(i, taskbar_theme);
+        *slot = create_hicon_from_rgba(&rgba, ICON_SIZE as i32, ICON_SIZE as i32)
+            .unwrap_or_default();
+    }
+    cache
 }
 
 fn build_notify_data(hwnd: HWND, icon: HICON, tooltip: &str) -> NOTIFYICONDATAW {
