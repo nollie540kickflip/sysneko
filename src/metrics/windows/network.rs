@@ -38,6 +38,9 @@ impl NetworkCollector {
         let mut total_received: u64 = 0;
         let mut found_any = false;
 
+        // SAFETY: `GetIfTable2` succeeded and returned a non-null `MIB_IF_TABLE2` whose `Table`
+        // flexible array contains `NumEntries` initialized `MIB_IF_ROW2` elements. We free the
+        // table with `FreeMibTable` before returning.
         unsafe {
             let count = (*table_ptr).NumEntries as usize;
             let rows_ptr = (*table_ptr).Table.as_ptr();

@@ -17,14 +17,29 @@ impl PdhGpuCounters {
         Some(Self { query, counter })
     }
 
-    fn read_values(&self) -> Vec<f32> {
+    fn read_summary(&self) -> Option<GpuInfo> {
         if !self.query.collect() {
-            return Vec::new();
+            return None;
         }
-        PdhQuery::read_double_array(self.counter)
-            .into_iter()
-            .map(|v| (v as f32).clamp(0.0, 100.0))
-            .collect()
+        let mut count: usize = 0;
+        let mut sum: f32 = 0.0;
+        let mut maximum: f32 = 0.0;
+
+        for raw in PdhQuery::read_double_array(self.counter) {
+            let clamped = (raw as f32).clamp(0.0, 100.0);
+            sum += clamped;
+            maximum = maximum.max(clamped);
+            count += 1;
+        }
+
+        if count == 0 {
+            None
+        } else {
+            Some(GpuInfo {
+                average: (sum / count as f32).clamp(0.0, 100.0),
+                maximum,
+            })
+        }
     }
 }
 
@@ -55,16 +70,9 @@ impl GpuCollector {
             return;
         };
 
-        let values = counters.read_values();
-        if values.is_empty() {
-            return;
+        if let Some(info) = counters.read_summary() {
+            self.buffer.push(info);
         }
-
-        let sum: f32 = values.iter().copied().sum();
-        let average = (sum / values.len() as f32).clamp(0.0, 100.0);
-        let maximum = values.into_iter().fold(0.0_f32, f32::max).clamp(0.0, 100.0);
-
-        self.buffer.push(GpuInfo { average, maximum });
     }
 
     pub fn get(&self) -> Option<GpuInfo> {

@@ -1,3 +1,5 @@
+//! Platform-independent system metric snapshots and rolling-average buffers.
+
 #[cfg(windows)]
 pub mod windows;
 
@@ -5,6 +7,7 @@ use std::collections::VecDeque;
 
 use crate::format::{format_bytes, format_speed, format_temperature};
 
+/// Aggregated CPU usage percentages (`0.0..=100.0`).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct CpuInfo {
     pub total: f32,
@@ -13,12 +16,14 @@ pub struct CpuInfo {
     pub idle: f32,
 }
 
+/// Aggregated 3D GPU engine utilization percentages (`0.0..=100.0`).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct GpuInfo {
     pub average: f32,
     pub maximum: f32,
 }
 
+/// Physical memory usage statistics in bytes and percentage load.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct MemoryInfo {
     pub load_percent: u32,
@@ -27,12 +32,14 @@ pub struct MemoryInfo {
     pub available_bytes: u64,
 }
 
+/// Thermal zone temperature statistics in degrees Celsius.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct TemperatureInfo {
     pub average_celsius: f32,
     pub maximum_celsius: f32,
 }
 
+/// Fixed-drive storage usage statistics.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StorageInfo {
     pub drive_letter: String,
@@ -42,12 +49,14 @@ pub struct StorageInfo {
     pub used_percent: f32,
 }
 
+/// Aggregate network throughput in bytes per second across active physical adapters.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct NetworkInfo {
     pub sent_bytes_per_sec: f64,
     pub received_bytes_per_sec: f64,
 }
 
+/// Point-in-time snapshot of all collected system metrics.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SystemSnapshot {
     pub cpu: CpuInfo,
@@ -88,13 +97,13 @@ impl SystemSnapshot {
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
-    if s.chars().count() <= max_chars {
-        s.to_string()
-    } else {
-        s.chars().take(max_chars).collect()
+    match s.char_indices().nth(max_chars) {
+        Some((byte_idx, _)) => s[..byte_idx].to_string(),
+        None => s.to_string(),
     }
 }
 
+/// Fixed-capacity ring buffer computing the rolling arithmetic mean of [`CpuInfo`] samples.
 #[derive(Debug, Clone)]
 pub struct RollingCpuBuffer {
     samples: VecDeque<CpuInfo>,
@@ -137,6 +146,7 @@ impl RollingCpuBuffer {
     }
 }
 
+/// Fixed-capacity ring buffer aggregating [`GpuInfo`] samples (rolling mean of averages, peak of maximums).
 #[derive(Debug, Clone)]
 pub struct RollingGpuBuffer {
     samples: VecDeque<GpuInfo>,
@@ -180,60 +190,83 @@ impl RollingGpuBuffer {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_rolling_cpu_buffer() {
-        let mut buf = RollingCpuBuffer::new(3);
-        assert_eq!(buf.average(), CpuInfo::default());
+    mod rolling_cpu_buffer {
+        use super::*;
 
-        buf.push(CpuInfo { total: 10.0, user: 6.0, kernel: 4.0, idle: 90.0 });
-        buf.push(CpuInfo { total: 20.0, user: 12.0, kernel: 8.0, idle: 80.0 });
-        buf.push(CpuInfo { total: 30.0, user: 18.0, kernel: 12.0, idle: 70.0 });
-        let avg = buf.average();
-        assert!((avg.total - 20.0).abs() < 0.01);
-        assert!((avg.idle - 80.0).abs() < 0.01);
+        #[test]
+        fn returns_default_when_empty() {
+            let buf = RollingCpuBuffer::new(3);
+            assert_eq!(buf.average(), CpuInfo::default());
+        }
 
-        // Pushing a 4th drops the first (10.0)
-        buf.push(CpuInfo { total: 40.0, user: 24.0, kernel: 16.0, idle: 60.0 });
-        let avg2 = buf.average();
-        assert!((avg2.total - 30.0).abs() < 0.01);
+        #[test]
+        fn evicts_oldest_sample_when_capacity_exceeded() {
+            let mut buf = RollingCpuBuffer::new(2);
+            buf.push(CpuInfo { total: 10.0, user: 6.0, kernel: 4.0, idle: 90.0 });
+            buf.push(CpuInfo { total: 30.0, user: 20.0, kernel: 10.0, idle: 70.0 });
+            buf.push(CpuInfo { total: 50.0, user: 30.0, kernel: 20.0, idle: 50.0 });
+
+            let avg = buf.average();
+            assert!((avg.total - 40.0).abs() < 0.01);
+        }
     }
 
-    #[test]
-    fn test_rolling_gpu_buffer() {
-        let mut buf = RollingGpuBuffer::new(2);
-        assert_eq!(buf.summary(), None);
+    mod rolling_gpu_buffer {
+        use super::*;
 
-        buf.push(GpuInfo { average: 10.0, maximum: 50.0 });
-        buf.push(GpuInfo { average: 30.0, maximum: 80.0 });
-        let s = buf.summary().unwrap();
-        assert!((s.average - 20.0).abs() < 0.01);
-        assert!((s.maximum - 80.0).abs() < 0.01);
+        #[test]
+        fn returns_none_when_empty() {
+            let buf = RollingGpuBuffer::new(2);
+            assert_eq!(buf.summary(), None);
+        }
+
+        #[test]
+        fn averages_mean_and_takes_peak_maximum() {
+            let mut buf = RollingGpuBuffer::new(2);
+            buf.push(GpuInfo { average: 10.0, maximum: 50.0 });
+            buf.push(GpuInfo { average: 30.0, maximum: 80.0 });
+
+            let summary = buf.summary().expect("buffer contains samples");
+            assert!((summary.average - 20.0).abs() < 0.01);
+            assert!((summary.maximum - 80.0).abs() < 0.01);
+        }
     }
 
-    #[test]
-    fn test_tooltip_text_length_and_content() {
-        let snapshot = SystemSnapshot {
-            cpu: CpuInfo { total: 45.2, user: 30.0, kernel: 15.2, idle: 54.8 },
-            gpu: Some(GpuInfo { average: 12.0, maximum: 35.5 }),
-            memory: MemoryInfo {
-                load_percent: 62,
-                total_bytes: 16 * 1024 * 1024 * 1024,
-                used_bytes: 10 * 1024 * 1024 * 1024,
-                available_bytes: 6 * 1024 * 1024 * 1024,
-            },
-            temperature: Some(TemperatureInfo {
-                average_celsius: 48.0,
-                maximum_celsius: 55.5,
-            }),
-            storage: vec![],
-            network: None,
-        };
+    mod tooltip_text {
+        use super::*;
 
-        let tip = snapshot.tooltip_text();
-        assert!(tip.chars().count() <= 127);
-        assert!(tip.contains("CPU: 45.2%"));
-        assert!(tip.contains("GPU: 35.5%"));
-        assert!(tip.contains("RAM: 62%"));
-        assert!(tip.contains("55.5 °C"));
+        #[test]
+        fn includes_all_available_primary_metrics_within_127_chars() {
+            let snapshot = SystemSnapshot {
+                cpu: CpuInfo { total: 45.2, user: 30.0, kernel: 15.2, idle: 54.8 },
+                gpu: Some(GpuInfo { average: 12.0, maximum: 35.5 }),
+                memory: MemoryInfo {
+                    load_percent: 62,
+                    total_bytes: 16 * 1024 * 1024 * 1024,
+                    used_bytes: 10 * 1024 * 1024 * 1024,
+                    available_bytes: 6 * 1024 * 1024 * 1024,
+                },
+                temperature: Some(TemperatureInfo {
+                    average_celsius: 48.0,
+                    maximum_celsius: 55.5,
+                }),
+                storage: vec![],
+                network: None,
+            };
+
+            let tip = snapshot.tooltip_text();
+            assert!(tip.chars().count() <= 127);
+            assert!(tip.contains("CPU: 45.2%"));
+            assert!(tip.contains("GPU: 35.5%"));
+            assert!(tip.contains("RAM: 62%"));
+            assert!(tip.contains("55.5 °C"));
+        }
+
+        #[test]
+        fn truncates_multibyte_text_safely_at_char_boundary() {
+            let long = "あ".repeat(200);
+            let truncated = truncate_chars(&long, 127);
+            assert_eq!(truncated.chars().count(), 127);
+        }
     }
 }

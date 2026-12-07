@@ -19,14 +19,35 @@ impl PdhTempCounters {
         Some(Self { query, counter })
     }
 
-    fn read_kelvin_values(&self) -> Vec<f32> {
+    fn read_summary(&self) -> Option<TemperatureInfo> {
         if !self.query.collect() {
-            return Vec::new();
+            return None;
         }
-        PdhQuery::read_double_array(self.counter)
-            .into_iter()
-            .map(|v| v as f32)
-            .collect()
+        let mut count: usize = 0;
+        let mut sum: f32 = 0.0;
+        let mut maximum: f32 = f32::NEG_INFINITY;
+
+        for raw_kelvin in PdhQuery::read_double_array(self.counter) {
+            let kelvin = raw_kelvin as f32;
+            if kelvin <= 0.0 {
+                continue;
+            }
+            let celsius = kelvin - KELVIN_TO_CELSIUS_OFFSET;
+            if (MIN_VALID_CELSIUS..=MAX_VALID_CELSIUS).contains(&celsius) {
+                sum += celsius;
+                maximum = maximum.max(celsius);
+                count += 1;
+            }
+        }
+
+        if count == 0 {
+            None
+        } else {
+            Some(TemperatureInfo {
+                average_celsius: sum / count as f32,
+                maximum_celsius: maximum,
+            })
+        }
     }
 }
 
@@ -54,35 +75,10 @@ impl TemperatureCollector {
             self.counters = PdhTempCounters::try_new();
         }
 
-        let Some(ref counters) = self.counters else {
-            self.info = None;
-            return;
-        };
-
-        let mut celsius_values = Vec::new();
-        for kelvin in counters.read_kelvin_values() {
-            if kelvin <= 0.0 {
-                continue;
-            }
-            let c = kelvin - KELVIN_TO_CELSIUS_OFFSET;
-            if (MIN_VALID_CELSIUS..=MAX_VALID_CELSIUS).contains(&c) {
-                celsius_values.push(c);
-            }
-        }
-
-        if celsius_values.is_empty() {
-            self.info = None;
-        } else {
-            let sum: f32 = celsius_values.iter().copied().sum();
-            let avg = sum / celsius_values.len() as f32;
-            let max = celsius_values
-                .into_iter()
-                .fold(f32::NEG_INFINITY, f32::max);
-            self.info = Some(TemperatureInfo {
-                average_celsius: avg,
-                maximum_celsius: max,
-            });
-        }
+        self.info = self
+            .counters
+            .as_ref()
+            .and_then(PdhTempCounters::read_summary);
     }
 
     pub fn get(&self) -> Option<TemperatureInfo> {

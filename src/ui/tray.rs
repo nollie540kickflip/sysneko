@@ -16,10 +16,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RIGHTALIGN, TrackPopupMenu, WM_NULL,
 };
 
-use crate::icon::{
+use pcinfo::icon::{
     CAT_FRAME_COUNT, ICON_SIZE, TrayIconStyle, render_cat_frame_rgba, render_tray_icon_rgba,
 };
-use crate::theme::ThemeMode;
+use pcinfo::theme::ThemeMode;
 use crate::ui::{
     CMD_EXIT, CMD_TOGGLE_ICON_STYLE, CMD_TOGGLE_PIN, CMD_TOGGLE_WIDGET, WM_APP_TRAY_EVENT,
 };
@@ -274,18 +274,24 @@ fn create_hicon_from_rgba(rgba: &[u8], width: i32, height: i32) -> Option<HICON>
         return None;
     }
 
+    // SAFETY: `bi` describes a top-down 32bpp BGRA DIB of size `width * height * 4` bytes.
+    // `CreateDIBSection` allocates a backing buffer of exactly `expected` bytes and writes its
+    // pointer into `bits_ptr`. Both temporary bitmaps are deleted after `CreateIconIndirect`
+    // copies them into the returned `HICON`.
     unsafe {
-        let mut bi = BITMAPV5HEADER::default();
-        bi.bV5Size = std::mem::size_of::<BITMAPV5HEADER>() as u32;
-        bi.bV5Width = width;
-        bi.bV5Height = -height; // top-down DIB
-        bi.bV5Planes = 1;
-        bi.bV5BitCount = 32;
-        bi.bV5Compression = BI_BITFIELDS;
-        bi.bV5RedMask = 0x00FF_0000;
-        bi.bV5GreenMask = 0x0000_FF00;
-        bi.bV5BlueMask = 0x0000_00FF;
-        bi.bV5AlphaMask = 0xFF00_0000;
+        let bi = BITMAPV5HEADER {
+            bV5Size: std::mem::size_of::<BITMAPV5HEADER>() as u32,
+            bV5Width: width,
+            bV5Height: -height,
+            bV5Planes: 1,
+            bV5BitCount: 32,
+            bV5Compression: BI_BITFIELDS,
+            bV5RedMask: 0x00FF_0000,
+            bV5GreenMask: 0x0000_FF00,
+            bV5BlueMask: 0x0000_00FF,
+            bV5AlphaMask: 0xFF00_0000,
+            ..Default::default()
+        };
 
         let hdc = GetDC(HWND::default());
         let mut bits_ptr: *mut c_void = std::ptr::null_mut();
@@ -307,11 +313,16 @@ fn create_hicon_from_rgba(rgba: &[u8], width: i32, height: i32) -> Option<HICON>
 
         // Convert RGBA -> BGRA
         let dst = std::slice::from_raw_parts_mut(bits_ptr as *mut u8, expected);
-        for (src_px, dst_px) in rgba.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
-            dst_px[0] = src_px[2]; // B
-            dst_px[1] = src_px[1]; // G
-            dst_px[2] = src_px[0]; // R
-            dst_px[3] = src_px[3]; // A
+        for (src_px, dst_px) in rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(dst.as_chunks_mut::<4>().0.iter_mut())
+        {
+            dst_px[0] = src_px[2];
+            dst_px[1] = src_px[1];
+            dst_px[2] = src_px[0];
+            dst_px[3] = src_px[3];
         }
 
         let hbm_mask = CreateBitmap(width, height, 1, 1, None);

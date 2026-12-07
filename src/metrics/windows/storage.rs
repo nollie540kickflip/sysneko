@@ -66,7 +66,7 @@ impl StorageCollector {
         }
     }
 
-    pub fn get(&self) -> Vec<StorageInfo> {
-        self.drives.clone()
+    pub fn get(&self) -> &[StorageInfo] {
+        &self.drives
     }
 }

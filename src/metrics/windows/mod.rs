@@ -55,10 +55,10 @@ impl CollectorHandle {
                 memory.update();
                 network.update();
 
-                if tick % 2 == 0 {
+                if tick.is_multiple_of(2) {
                     temperature.update();
                 }
-                if tick % 5 == 0 {
+                if tick.is_multiple_of(5) {
                     storage.update();
                 }
                 tick = tick.wrapping_add(1);
@@ -68,7 +68,7 @@ impl CollectorHandle {
                     gpu: gpu.get(),
                     memory: memory.get(),
                     temperature: temperature.get(),
-                    storage: storage.get(),
+                    storage: storage.get().to_vec(),
                     network: network.get(),
                 };
 
@@ -76,6 +76,8 @@ impl CollectorHandle {
                     *guard = current;
                 }
 
+                // SAFETY: `hwnd_raw` originates from a live Win32 window created on the UI thread.
+                // `PostMessageW` is thread-safe and safely fails if the window is already destroyed.
                 unsafe {
                     let target = HWND(hwnd_raw as *mut std::ffi::c_void);
                     let _ = PostMessageW(target, notify_msg, WPARAM(0), LPARAM(0));

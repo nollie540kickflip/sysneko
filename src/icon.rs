@@ -1,3 +1,5 @@
+//! Pure-Rust 32x32 RGBA tray icon renderers (running cat animation and circular CPU gauge).
+
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use crate::theme::{ColorPalette, Rgb, ThemeMode};
@@ -6,15 +8,25 @@ pub const ICON_SIZE: usize = 32;
 pub const CAT_GRID_SIZE: usize = 16;
 pub const CAT_FRAME_COUNT: usize = 5;
 
-#[cfg_attr(not(windows), allow(dead_code))]
+/// Active system tray icon visual mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayIconStyle {
     Cat,
     Gauge,
 }
 
-/// Calculates the animation frame interval in milliseconds from CPU load (0..=100%),
-/// matching RunCat365's speed curve (500ms at idle down to 25ms at 100% load).
+/// Calculates the animation frame interval in milliseconds from CPU load (`0..=100%`),
+/// matching `RunCat365`'s speed curve (`500ms` at idle down to `25ms` at 100% load).
+///
+/// # Examples
+///
+/// ```
+/// use pcinfo::icon::calculate_animation_interval_ms;
+///
+/// assert_eq!(calculate_animation_interval_ms(0.0), 500);
+/// assert_eq!(calculate_animation_interval_ms(50.0), 50);
+/// assert_eq!(calculate_animation_interval_ms(100.0), 25);
+/// ```
 pub fn calculate_animation_interval_ms(cpu_load_percent: f32) -> u32 {
     let clamped = if cpu_load_percent.is_finite() {
         cpu_load_percent.clamp(0.0, 100.0)
@@ -26,7 +38,7 @@ pub fn calculate_animation_interval_ms(cpu_load_percent: f32) -> u32 {
 }
 
 /// Original 5-frame 16x16 running cat silhouette (facing right).
-/// Each u16 row uses bit 15 as x=0 (left) and bit 0 as x=15 (right).
+/// Each `u16` row uses bit 15 as `x = 0` (left) and bit 0 as `x = 15` (right).
 const CAT_FRAMES: [[u16; CAT_GRID_SIZE]; CAT_FRAME_COUNT] = [
     // Frame 0: Extended stride
     [
@@ -125,6 +137,7 @@ const CAT_FRAMES: [[u16; CAT_GRID_SIZE]; CAT_FRAME_COUNT] = [
     ],
 ];
 
+/// Returns the 16x16 bitmap grid for `frame_index` (wrapping modulo [`CAT_FRAME_COUNT`]).
 pub fn cat_frame_grid(frame_index: usize) -> &'static [u16; CAT_GRID_SIZE] {
     &CAT_FRAMES[frame_index % CAT_FRAME_COUNT]
 }
@@ -184,13 +197,11 @@ pub fn render_tray_icon_rgba(load_percent: f32, taskbar_theme: ThemeMode) -> Vec
             let dy = y as f32 - center;
             let dist = (dx * dx + dy * dy).sqrt();
 
-            // Soft anti-aliased ring edge
             let outer_alpha = (outer_r + 0.6 - dist).clamp(0.0, 1.0);
             let inner_alpha = (dist - (inner_r - 0.6)).clamp(0.0, 1.0);
             let ring_alpha = outer_alpha.min(inner_alpha);
 
             if ring_alpha > 0.0 {
-                // Angle starting from 12 o'clock (top), going clockwise
                 let mut angle = dy.atan2(dx) + FRAC_PI_2;
                 if angle < 0.0 {
                     angle += TAU;
@@ -212,12 +223,10 @@ pub fn render_tray_icon_rgba(load_percent: f32, taskbar_theme: ThemeMode) -> Vec
         }
     }
 
-    // Draw crisp 2-digit integer percentage in the center (clamped to 99 for 2-digit readability)
     let display_val = (clamped.round() as u32).min(99);
     let tens = (display_val / 10) as u8;
     let ones = (display_val % 10) as u8;
 
-    // Each glyph is 4x7 pixels (scaled 1x with 1px gap): two digits = 9px wide, centered in 32px
     if display_val >= 10 {
         draw_digit(&mut pixels, tens, 11, 12, text_color);
         draw_digit(&mut pixels, ones, 17, 12, text_color);
@@ -239,7 +248,6 @@ fn set_pixel(buf: &mut [u8], x: usize, y: usize, rgb: Rgb, alpha: u8) {
     buf[idx + 3] = alpha;
 }
 
-/// 4x7 pixel bitmap font for digits 0-9.
 const DIGITS_4X7: [[u8; 7]; 10] = [
     [0b0110, 0b1001, 0b1001, 0b1001, 0b1001, 0b1001, 0b0110], // 0
     [0b0010, 0b0110, 0b0010, 0b0010, 0b0010, 0b0010, 0b0111], // 1
@@ -268,56 +276,76 @@ fn draw_digit(buf: &mut [u8], digit: u8, ox: usize, oy: usize, color: Rgb) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_render_tray_icon_dimensions_and_differences() {
-        let icon_0_dark = render_tray_icon_rgba(0.0, ThemeMode::Dark);
-        let icon_50_dark = render_tray_icon_rgba(50.0, ThemeMode::Dark);
-        let icon_95_dark = render_tray_icon_rgba(95.0, ThemeMode::Dark);
-        let icon_50_light = render_tray_icon_rgba(50.0, ThemeMode::Light);
+    mod gauge_icon {
+        use super::*;
 
-        assert_eq!(icon_0_dark.len(), ICON_SIZE * ICON_SIZE * 4);
-        assert_ne!(icon_0_dark, icon_50_dark);
-        assert_ne!(icon_50_dark, icon_95_dark);
-        assert_ne!(icon_50_dark, icon_50_light);
-
-        let opaque_count = icon_50_dark
-            .chunks_exact(4)
-            .filter(|px| px[3] > 0)
-            .count();
-        assert!(opaque_count > 100);
-    }
-
-    #[test]
-    fn test_cat_frames_unique_and_themed() {
-        let dark_frames: Vec<Vec<u8>> = (0..CAT_FRAME_COUNT)
-            .map(|i| render_cat_frame_rgba(i, ThemeMode::Dark))
-            .collect();
-
-        for (i, frame) in dark_frames.iter().enumerate() {
-            assert_eq!(frame.len(), ICON_SIZE * ICON_SIZE * 4);
-            let opaque = frame.chunks_exact(4).filter(|px| px[3] == 255).count();
-            assert!(opaque >= 120, "frame {i} should have visible cat silhouette");
+        #[test]
+        fn produces_32x32_rgba_buffer_with_visible_pixels() {
+            let buffer = render_tray_icon_rgba(50.0, ThemeMode::Dark);
+            assert_eq!(buffer.len(), ICON_SIZE * ICON_SIZE * 4);
+            let visible = buffer.as_chunks::<4>().0.iter().filter(|px| px[3] > 0).count();
+            assert!(visible > 100);
         }
 
-        // Every frame should be distinct from its neighbors
-        for i in 0..CAT_FRAME_COUNT {
-            let next = (i + 1) % CAT_FRAME_COUNT;
-            assert_ne!(dark_frames[i], dark_frames[next]);
-        }
+        #[test]
+        fn changes_appearance_for_different_loads_and_themes() {
+            let idle = render_tray_icon_rgba(0.0, ThemeMode::Dark);
+            let medium_dark = render_tray_icon_rgba(50.0, ThemeMode::Dark);
+            let critical_dark = render_tray_icon_rgba(95.0, ThemeMode::Dark);
+            let medium_light = render_tray_icon_rgba(50.0, ThemeMode::Light);
 
-        let light_frame_0 = render_cat_frame_rgba(0, ThemeMode::Light);
-        assert_ne!(dark_frames[0], light_frame_0);
+            assert_ne!(idle, medium_dark);
+            assert_ne!(medium_dark, critical_dark);
+            assert_ne!(medium_dark, medium_light);
+        }
     }
 
-    #[test]
-    fn test_animation_interval_curve() {
-        assert_eq!(calculate_animation_interval_ms(0.0), 500);
-        assert_eq!(calculate_animation_interval_ms(5.0), 500);
-        assert_eq!(calculate_animation_interval_ms(25.0), 100);
-        assert_eq!(calculate_animation_interval_ms(50.0), 50);
-        assert_eq!(calculate_animation_interval_ms(100.0), 25);
-        assert_eq!(calculate_animation_interval_ms(-10.0), 500);
-        assert_eq!(calculate_animation_interval_ms(150.0), 25);
-        assert_eq!(calculate_animation_interval_ms(f32::NAN), 500);
+    mod cat_frames {
+        use super::*;
+
+        #[test]
+        fn renders_distinct_non_empty_frames() {
+            let frames: Vec<Vec<u8>> = (0..CAT_FRAME_COUNT)
+                .map(|i| render_cat_frame_rgba(i, ThemeMode::Dark))
+                .collect();
+
+            for (i, frame) in frames.iter().enumerate() {
+                assert_eq!(frame.len(), ICON_SIZE * ICON_SIZE * 4);
+                let opaque = frame.as_chunks::<4>().0.iter().filter(|px| px[3] == 255).count();
+                assert!(opaque >= 120, "frame {i} should have visible cat silhouette");
+                assert_ne!(frame, &frames[(i + 1) % CAT_FRAME_COUNT]);
+            }
+        }
+
+        #[test]
+        fn recolors_for_light_and_dark_taskbar() {
+            let dark = render_cat_frame_rgba(0, ThemeMode::Dark);
+            let light = render_cat_frame_rgba(0, ThemeMode::Light);
+            assert_ne!(dark, light);
+        }
+    }
+
+    mod animation_interval {
+        use super::*;
+
+        #[test]
+        fn returns_500ms_at_idle_and_low_load() {
+            assert_eq!(calculate_animation_interval_ms(0.0), 500);
+            assert_eq!(calculate_animation_interval_ms(5.0), 500);
+        }
+
+        #[test]
+        fn scales_inversely_with_cpu_load() {
+            assert_eq!(calculate_animation_interval_ms(25.0), 100);
+            assert_eq!(calculate_animation_interval_ms(50.0), 50);
+            assert_eq!(calculate_animation_interval_ms(100.0), 25);
+        }
+
+        #[test]
+        fn clamps_out_of_range_and_nan_inputs() {
+            assert_eq!(calculate_animation_interval_ms(-10.0), 500);
+            assert_eq!(calculate_animation_interval_ms(150.0), 25);
+            assert_eq!(calculate_animation_interval_ms(f32::NAN), 500);
+        }
     }
 }

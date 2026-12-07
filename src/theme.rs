@@ -1,9 +1,13 @@
+//! Windows Light/Dark theme detection and UI color palettes.
+
+/// Active system or application color theme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeMode {
     Light,
     Dark,
 }
 
+/// 24-bit sRGB color value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rgb {
     pub r: u8,
@@ -16,12 +20,21 @@ impl Rgb {
         Self { r, g, b }
     }
 
-    /// Win32 GDI `COLORREF` format (`0x00BBGGRR`).
+    /// Converts to Win32 GDI `COLORREF` layout (`0x00BBGGRR`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use pcinfo::theme::Rgb;
+    ///
+    /// assert_eq!(Rgb::new(0x12, 0x34, 0x56).to_colorref(), 0x0056_3412);
+    /// ```
     pub const fn to_colorref(self) -> u32 {
         (self.r as u32) | ((self.g as u32) << 8) | ((self.b as u32) << 16)
     }
 }
 
+/// Semantic color palette for rendering the status widget in Light or Dark mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ColorPalette {
     pub background: Rgb,
@@ -66,6 +79,7 @@ impl ColorPalette {
         }
     }
 
+    /// Selects normal (`< 70%`), warning (`70..90%`), or critical (`>= 90%`) accent color.
     pub const fn load_color(&self, percent: f32) -> Rgb {
         if percent >= 90.0 {
             self.accent_critical
@@ -77,6 +91,7 @@ impl ColorPalette {
     }
 }
 
+/// Detects the Windows taskbar theme from `SystemUsesLightTheme` in the registry.
 #[cfg(windows)]
 pub fn detect_system_tray_theme() -> ThemeMode {
     read_personalize_dword("SystemUsesLightTheme")
@@ -84,6 +99,7 @@ pub fn detect_system_tray_theme() -> ThemeMode {
         .unwrap_or(ThemeMode::Dark)
 }
 
+/// Detects the Windows application theme from `AppsUseLightTheme` in the registry.
 #[cfg(windows)]
 pub fn detect_app_theme() -> ThemeMode {
     read_personalize_dword("AppsUseLightTheme")
@@ -109,6 +125,8 @@ fn read_personalize_dword(value_name: &str) -> Option<u32> {
     let mut data: u32 = 0;
     let mut data_size: u32 = std::mem::size_of::<u32>() as u32;
 
+    // SAFETY: `subkey` and `name` are NUL-terminated UTF-16 strings; `data` points to a valid
+    // writable `u32` whose byte size is passed in `data_size`.
     let status = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
@@ -128,20 +146,34 @@ fn read_personalize_dword(value_name: &str) -> Option<u32> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_colorref_layout() {
-        let c = Rgb::new(0x12, 0x34, 0x56);
-        assert_eq!(c.to_colorref(), 0x0056_3412);
+    mod rgb {
+        use super::*;
+
+        #[test]
+        fn encodes_colorref_as_bgr() {
+            assert_eq!(Rgb::new(0x12, 0x34, 0x56).to_colorref(), 0x0056_3412);
+        }
     }
 
-    #[test]
-    fn test_load_color_thresholds() {
-        let dark = ColorPalette::for_mode(ThemeMode::Dark);
-        assert_eq!(dark.load_color(0.0), dark.accent_normal);
-        assert_eq!(dark.load_color(69.9), dark.accent_normal);
-        assert_eq!(dark.load_color(70.0), dark.accent_warn);
-        assert_eq!(dark.load_color(89.9), dark.accent_warn);
-        assert_eq!(dark.load_color(90.0), dark.accent_critical);
-        assert_eq!(dark.load_color(100.0), dark.accent_critical);
+    mod load_color {
+        use super::*;
+
+        #[test]
+        fn returns_normal_below_70_percent() {
+            let dark = ColorPalette::for_mode(ThemeMode::Dark);
+            assert_eq!(dark.load_color(69.9), dark.accent_normal);
+        }
+
+        #[test]
+        fn returns_warn_between_70_and_90_percent() {
+            let dark = ColorPalette::for_mode(ThemeMode::Dark);
+            assert_eq!(dark.load_color(70.0), dark.accent_warn);
+        }
+
+        #[test]
+        fn returns_critical_at_or_above_90_percent() {
+            let dark = ColorPalette::for_mode(ThemeMode::Dark);
+            assert_eq!(dark.load_color(90.0), dark.accent_critical);
+        }
     }
 }

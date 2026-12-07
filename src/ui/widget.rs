@@ -28,13 +28,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOPMOST, WS_POPUP,
 };
 
-use crate::format::{format_bytes, format_speed, format_temperature};
-use crate::icon::{
+use pcinfo::format::{format_bytes, format_speed, format_temperature};
+use pcinfo::icon::{
     CAT_FRAME_COUNT, CAT_GRID_SIZE, TrayIconStyle, calculate_animation_interval_ms, cat_frame_grid,
 };
-use crate::metrics::SystemSnapshot;
-use crate::metrics::windows::CollectorHandle;
-use crate::theme::{ColorPalette, Rgb, ThemeMode, detect_app_theme, detect_system_tray_theme};
+use pcinfo::metrics::{StorageInfo, SystemSnapshot};
+use pcinfo::metrics::windows::CollectorHandle;
+use pcinfo::theme::{ColorPalette, Rgb, ThemeMode, detect_app_theme, detect_system_tray_theme};
 use crate::ui::tray::TrayIcon;
 use crate::ui::{
     CMD_EXIT, CMD_TOGGLE_ICON_STYLE, CMD_TOGGLE_PIN, CMD_TOGGLE_WIDGET, TIMER_ANIMATION,
@@ -155,11 +155,11 @@ impl AppState {
             self.hide_widget();
         } else {
             // Avoid immediate re-open when clicking tray icon caused WA_INACTIVE hide
-            if let Some(t) = self.last_auto_hide {
-                if t.elapsed().as_millis() < 250 {
-                    self.last_auto_hide = None;
-                    return;
-                }
+            if let Some(t) = self.last_auto_hide
+                && t.elapsed().as_millis() < 250
+            {
+                self.last_auto_hide = None;
+                return;
             }
             self.show_widget();
         }
@@ -291,91 +291,40 @@ impl AppState {
             let font_label = create_ui_font((13.0 * scale).round() as i32, 600);
             let font_sub = create_ui_font((11.5 * scale).round() as i32, 400);
 
+            let ctx = CardDrawCtx {
+                hdc: mem_dc,
+                scale,
+                palette: &palette,
+                font_label,
+                font_sub,
+            };
+
             let pad = (12.0 * scale).round() as i32;
             let card_w = width - pad * 2;
             let mut y = (10.0 * scale).round() as i32;
 
-            // Header (running cat sprite + title + pin button)
-            let header_h = (26.0 * scale).round() as i32;
-            let cat_size = (22.0 * scale).round() as i32;
-            let cat_color = if snap.cpu.total >= 70.0 {
-                palette.load_color(snap.cpu.total)
-            } else {
-                palette.text_primary
-            };
-            draw_cat_sprite(
-                mem_dc,
-                self.cat_frame,
-                pad,
-                y + (header_h - cat_size) / 2,
-                cat_size,
-                cat_color,
-            );
-
-            draw_text(
-                mem_dc,
-                "PC Info",
-                RECT {
-                    left: pad + cat_size + (8.0 * scale).round() as i32,
-                    top: y,
-                    right: width - pad - (70.0 * scale).round() as i32,
-                    bottom: y + header_h,
-                },
+            let (header_h, pin_rect) = draw_header(
+                &ctx,
                 font_title,
-                palette.text_primary,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                pad,
+                y,
+                width,
+                self.cat_frame,
+                snap.cpu.total,
+                self.pinned,
             );
-
-            // Pin button in header
-            let pin_rect = RECT {
-                left: width - pad - (66.0 * scale).round() as i32,
-                top: y + (2.0 * scale).round() as i32,
-                right: width - pad,
-                bottom: y + header_h - (2.0 * scale).round() as i32,
-            };
             self.pin_button_rect = pin_rect;
-            let pin_bg = if self.pinned {
-                palette.pin_active
-            } else {
-                palette.card_bg
-            };
-            let pin_fg = if self.pinned {
-                Rgb::new(255, 255, 255)
-            } else {
-                palette.text_secondary
-            };
-            draw_rounded_box(
-                mem_dc,
-                pin_rect,
-                (6.0 * scale).round() as i32,
-                pin_bg,
-                palette.card_border,
-            );
-            draw_text(
-                mem_dc,
-                if self.pinned { "PIN ON" } else { "PIN" },
-                pin_rect,
-                font_sub,
-                pin_fg,
-                DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | windows::Win32::Graphics::Gdi::DT_CENTER,
-            );
-
             y += header_h + (8.0 * scale).round() as i32;
 
-            // CPU card
             let cpu_h = (64.0 * scale).round() as i32;
             draw_metric_bar_card(
-                mem_dc,
+                &ctx,
                 RECT {
                     left: pad,
                     top: y,
                     right: pad + card_w,
                     bottom: y + cpu_h,
                 },
-                scale,
-                &palette,
-                font_label,
-                font_sub,
                 "CPU",
                 &format!("{:.1}%", snap.cpu.total),
                 snap.cpu.total,
@@ -386,21 +335,16 @@ impl AppState {
             );
             y += cpu_h + (8.0 * scale).round() as i32;
 
-            // GPU card (optional)
             if let Some(gpu) = snap.gpu {
                 let gpu_h = (64.0 * scale).round() as i32;
                 draw_metric_bar_card(
-                    mem_dc,
+                    &ctx,
                     RECT {
                         left: pad,
                         top: y,
                         right: pad + card_w,
                         bottom: y + gpu_h,
                     },
-                    scale,
-                    &palette,
-                    font_label,
-                    font_sub,
                     "GPU (3D)",
                     &format!("{:.1}%", gpu.maximum),
                     gpu.maximum,
@@ -409,20 +353,15 @@ impl AppState {
                 y += gpu_h + (8.0 * scale).round() as i32;
             }
 
-            // Memory card
             let mem_h = (64.0 * scale).round() as i32;
             draw_metric_bar_card(
-                mem_dc,
+                &ctx,
                 RECT {
                     left: pad,
                     top: y,
                     right: pad + card_w,
                     bottom: y + mem_h,
                 },
-                scale,
-                &palette,
-                font_label,
-                font_sub,
                 "Memory",
                 &format!("{}%", snap.memory.load_percent),
                 snap.memory.load_percent as f32,
@@ -435,21 +374,16 @@ impl AppState {
             );
             y += mem_h + (8.0 * scale).round() as i32;
 
-            // Temperature card (optional)
             if let Some(temp) = snap.temperature {
                 let temp_h = (46.0 * scale).round() as i32;
                 draw_simple_card(
-                    mem_dc,
+                    &ctx,
                     RECT {
                         left: pad,
                         top: y,
                         right: pad + card_w,
                         bottom: y + temp_h,
                     },
-                    scale,
-                    &palette,
-                    font_label,
-                    font_sub,
                     "Temperature",
                     &format_temperature(temp.maximum_celsius),
                     &format!("Average {}", format_temperature(temp.average_celsius)),
@@ -457,108 +391,21 @@ impl AppState {
                 y += temp_h + (8.0 * scale).round() as i32;
             }
 
-            // Storage card(s)
             if !snap.storage.is_empty() {
-                let item_h = (56.0 * scale).round() as i32;
-                let total_h = (10.0 * scale).round() as i32 + (snap.storage.len() as i32 * item_h);
-                let card_rect = RECT {
-                    left: pad,
-                    top: y,
-                    right: pad + card_w,
-                    bottom: y + total_h,
-                };
-                draw_rounded_box(
-                    mem_dc,
-                    card_rect,
-                    (8.0 * scale).round() as i32,
-                    palette.card_bg,
-                    palette.card_border,
-                );
-
-                let inner_pad = (10.0 * scale).round() as i32;
-                let mut dy = y + (6.0 * scale).round() as i32;
-                for drive in &snap.storage {
-                    let row_left = pad + inner_pad;
-                    let row_right = pad + card_w - inner_pad;
-                    draw_text(
-                        mem_dc,
-                        &format!("Drive {}", drive.drive_letter),
-                        RECT {
-                            left: row_left,
-                            top: dy,
-                            right: row_right - (60.0 * scale).round() as i32,
-                            bottom: dy + (18.0 * scale).round() as i32,
-                        },
-                        font_label,
-                        palette.text_primary,
-                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                    );
-                    draw_text(
-                        mem_dc,
-                        &format!("{:.1}%", drive.used_percent),
-                        RECT {
-                            left: row_right - (65.0 * scale).round() as i32,
-                            top: dy,
-                            right: row_right,
-                            bottom: dy + (18.0 * scale).round() as i32,
-                        },
-                        font_label,
-                        palette.load_color(drive.used_percent),
-                        DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                    );
-
-                    let bar_y = dy + (21.0 * scale).round() as i32;
-                    let bar_h = (6.0 * scale).round() as i32;
-                    draw_progress_bar(
-                        mem_dc,
-                        RECT {
-                            left: row_left,
-                            top: bar_y,
-                            right: row_right,
-                            bottom: bar_y + bar_h,
-                        },
-                        drive.used_percent,
-                        &palette,
-                    );
-
-                    draw_text(
-                        mem_dc,
-                        &format!(
-                            "{} / {}  (Free {})",
-                            format_bytes(drive.used_bytes),
-                            format_bytes(drive.total_bytes),
-                            format_bytes(drive.available_bytes),
-                        ),
-                        RECT {
-                            left: row_left,
-                            top: bar_y + bar_h + (4.0 * scale).round() as i32,
-                            right: row_right,
-                            bottom: dy + item_h - (2.0 * scale).round() as i32,
-                        },
-                        font_sub,
-                        palette.text_secondary,
-                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                    );
-                    dy += item_h;
-                }
-                y += total_h + (8.0 * scale).round() as i32;
+                let storage_h = draw_storage_card(&ctx, pad, y, card_w, &snap.storage);
+                y += storage_h + (8.0 * scale).round() as i32;
             }
 
-            // Network card (optional)
             if let Some(net) = snap.network {
                 let net_h = (46.0 * scale).round() as i32;
                 draw_simple_card(
-                    mem_dc,
+                    &ctx,
                     RECT {
                         left: pad,
                         top: y,
                         right: pad + card_w,
                         bottom: y + net_h,
                     },
-                    scale,
-                    &palette,
-                    font_label,
-                    font_sub,
                     "Network",
                     &format!("↓ {}", format_speed(net.received_bytes_per_sec)),
                     &format!("↑ Upload {}", format_speed(net.sent_bytes_per_sec)),
@@ -648,6 +495,9 @@ pub fn run_app() -> windows::core::Result<()> {
         });
         state.apply_dwm_attributes();
 
+        // SAFETY: `state_ptr` is uniquely owned by this window for the lifetime of the message
+        // loop and only accessed on this UI thread via `GWLP_USERDATA`. After `GetMessageW` exits
+        // and the collector thread is joined, we clear `GWLP_USERDATA` and reclaim the `Box`.
         let state_ptr = Box::into_raw(state);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
 
@@ -664,7 +514,6 @@ pub fn run_app() -> windows::core::Result<()> {
 
         collector.stop();
 
-        // Free AppState (also drops TrayIcon cleanly)
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         let _ = Box::from_raw(state_ptr);
     }
@@ -681,6 +530,8 @@ unsafe extern "system" fn wnd_proc(
     let state_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState };
 
     if !state_ptr.is_null() {
+        // SAFETY: Non-null `state_ptr` was set via `Box::into_raw` in `run_app` on this same UI
+        // thread and remains valid until `GWLP_USERDATA` is zeroed after the message loop ends.
         let state = unsafe { &mut *state_ptr };
 
         if state.taskbar_created_msg != 0 && msg == state.taskbar_created_msg {
@@ -915,14 +766,195 @@ unsafe fn draw_text(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-unsafe fn draw_metric_bar_card(
+struct CardDrawCtx<'a> {
     hdc: HDC,
-    rect: RECT,
     scale: f32,
-    palette: &ColorPalette,
+    palette: &'a ColorPalette,
     font_label: windows::Win32::Graphics::Gdi::HFONT,
     font_sub: windows::Win32::Graphics::Gdi::HFONT,
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Header layout depends on distinct visual parameters that do not share a domain struct"
+)]
+unsafe fn draw_header(
+    ctx: &CardDrawCtx<'_>,
+    font_title: windows::Win32::Graphics::Gdi::HFONT,
+    pad: i32,
+    y: i32,
+    width: i32,
+    cat_frame: usize,
+    cpu_load: f32,
+    pinned: bool,
+) -> (i32, RECT) {
+    let header_h = (26.0 * ctx.scale).round() as i32;
+    let cat_size = (22.0 * ctx.scale).round() as i32;
+    let cat_color = if cpu_load >= 70.0 {
+        ctx.palette.load_color(cpu_load)
+    } else {
+        ctx.palette.text_primary
+    };
+
+    unsafe {
+        draw_cat_sprite(
+            ctx.hdc,
+            cat_frame,
+            pad,
+            y + (header_h - cat_size) / 2,
+            cat_size,
+            cat_color,
+        );
+
+        draw_text(
+            ctx.hdc,
+            "PC Info",
+            RECT {
+                left: pad + cat_size + (8.0 * ctx.scale).round() as i32,
+                top: y,
+                right: width - pad - (70.0 * ctx.scale).round() as i32,
+                bottom: y + header_h,
+            },
+            font_title,
+            ctx.palette.text_primary,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+
+        let pin_rect = RECT {
+            left: width - pad - (66.0 * ctx.scale).round() as i32,
+            top: y + (2.0 * ctx.scale).round() as i32,
+            right: width - pad,
+            bottom: y + header_h - (2.0 * ctx.scale).round() as i32,
+        };
+        let pin_fill = if pinned {
+            ctx.palette.pin_active
+        } else {
+            ctx.palette.card_bg
+        };
+        let pin_text = if pinned {
+            Rgb::new(255, 255, 255)
+        } else {
+            ctx.palette.text_secondary
+        };
+        draw_rounded_box(
+            ctx.hdc,
+            pin_rect,
+            (6.0 * ctx.scale).round() as i32,
+            pin_fill,
+            ctx.palette.card_border,
+        );
+        draw_text(
+            ctx.hdc,
+            if pinned { "PIN ON" } else { "PIN" },
+            pin_rect,
+            ctx.font_sub,
+            pin_text,
+            DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | windows::Win32::Graphics::Gdi::DT_CENTER,
+        );
+
+        (header_h, pin_rect)
+    }
+}
+
+unsafe fn draw_storage_card(
+    ctx: &CardDrawCtx<'_>,
+    pad: i32,
+    y: i32,
+    card_w: i32,
+    drives: &[StorageInfo],
+) -> i32 {
+    let item_h = (56.0 * ctx.scale).round() as i32;
+    let total_h = (10.0 * ctx.scale).round() as i32 + (drives.len() as i32 * item_h);
+    let card_rect = RECT {
+        left: pad,
+        top: y,
+        right: pad + card_w,
+        bottom: y + total_h,
+    };
+
+    unsafe {
+        draw_rounded_box(
+            ctx.hdc,
+            card_rect,
+            (8.0 * ctx.scale).round() as i32,
+            ctx.palette.card_bg,
+            ctx.palette.card_border,
+        );
+
+        let inner_pad = (10.0 * ctx.scale).round() as i32;
+        let mut dy = y + (6.0 * ctx.scale).round() as i32;
+        for drive in drives {
+            let row_left = pad + inner_pad;
+            let row_right = pad + card_w - inner_pad;
+            draw_text(
+                ctx.hdc,
+                &format!("Drive {}", drive.drive_letter),
+                RECT {
+                    left: row_left,
+                    top: dy,
+                    right: row_right - (60.0 * ctx.scale).round() as i32,
+                    bottom: dy + (18.0 * ctx.scale).round() as i32,
+                },
+                ctx.font_label,
+                ctx.palette.text_primary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            draw_text(
+                ctx.hdc,
+                &format!("{:.1}%", drive.used_percent),
+                RECT {
+                    left: row_right - (65.0 * ctx.scale).round() as i32,
+                    top: dy,
+                    right: row_right,
+                    bottom: dy + (18.0 * ctx.scale).round() as i32,
+                },
+                ctx.font_label,
+                ctx.palette.load_color(drive.used_percent),
+                DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+
+            let bar_y = dy + (21.0 * ctx.scale).round() as i32;
+            let bar_h = (6.0 * ctx.scale).round() as i32;
+            draw_progress_bar(
+                ctx.hdc,
+                RECT {
+                    left: row_left,
+                    top: bar_y,
+                    right: row_right,
+                    bottom: bar_y + bar_h,
+                },
+                drive.used_percent,
+                ctx.palette,
+            );
+
+            draw_text(
+                ctx.hdc,
+                &format!(
+                    "{} / {}  (Free {})",
+                    format_bytes(drive.used_bytes),
+                    format_bytes(drive.total_bytes),
+                    format_bytes(drive.available_bytes),
+                ),
+                RECT {
+                    left: row_left,
+                    top: bar_y + bar_h + (4.0 * ctx.scale).round() as i32,
+                    right: row_right,
+                    bottom: dy + item_h - (2.0 * ctx.scale).round() as i32,
+                },
+                ctx.font_sub,
+                ctx.palette.text_secondary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            dy += item_h;
+        }
+    }
+
+    total_h
+}
+
+unsafe fn draw_metric_bar_card(
+    ctx: &CardDrawCtx<'_>,
+    rect: RECT,
     title: &str,
     value_text: &str,
     percent: f32,
@@ -930,49 +962,49 @@ unsafe fn draw_metric_bar_card(
 ) {
     unsafe {
         draw_rounded_box(
-            hdc,
+            ctx.hdc,
             rect,
-            (8.0 * scale).round() as i32,
-            palette.card_bg,
-            palette.card_border,
+            (8.0 * ctx.scale).round() as i32,
+            ctx.palette.card_bg,
+            ctx.palette.card_border,
         );
-        let pad = (10.0 * scale).round() as i32;
+        let pad = (10.0 * ctx.scale).round() as i32;
         let left = rect.left + pad;
         let right = rect.right - pad;
-        let top = rect.top + (7.0 * scale).round() as i32;
-        let title_h = (18.0 * scale).round() as i32;
+        let top = rect.top + (7.0 * ctx.scale).round() as i32;
+        let title_h = (18.0 * ctx.scale).round() as i32;
 
         draw_text(
-            hdc,
+            ctx.hdc,
             title,
             RECT {
                 left,
                 top,
-                right: right - (60.0 * scale).round() as i32,
+                right: right - (60.0 * ctx.scale).round() as i32,
                 bottom: top + title_h,
             },
-            font_label,
-            palette.text_primary,
+            ctx.font_label,
+            ctx.palette.text_primary,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
         );
         draw_text(
-            hdc,
+            ctx.hdc,
             value_text,
             RECT {
-                left: right - (65.0 * scale).round() as i32,
+                left: right - (65.0 * ctx.scale).round() as i32,
                 top,
                 right,
                 bottom: top + title_h,
             },
-            font_label,
-            palette.load_color(percent),
+            ctx.font_label,
+            ctx.palette.load_color(percent),
             DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
         );
 
-        let bar_top = top + title_h + (5.0 * scale).round() as i32;
-        let bar_h = (6.0 * scale).round() as i32;
+        let bar_top = top + title_h + (5.0 * ctx.scale).round() as i32;
+        let bar_h = (6.0 * ctx.scale).round() as i32;
         draw_progress_bar(
-            hdc,
+            ctx.hdc,
             RECT {
                 left,
                 top: bar_top,
@@ -980,88 +1012,83 @@ unsafe fn draw_metric_bar_card(
                 bottom: bar_top + bar_h,
             },
             percent,
-            palette,
+            ctx.palette,
         );
 
         draw_text(
-            hdc,
+            ctx.hdc,
             subtitle,
             RECT {
                 left,
-                top: bar_top + bar_h + (5.0 * scale).round() as i32,
+                top: bar_top + bar_h + (5.0 * ctx.scale).round() as i32,
                 right,
-                bottom: rect.bottom - (5.0 * scale).round() as i32,
+                bottom: rect.bottom - (5.0 * ctx.scale).round() as i32,
             },
-            font_sub,
-            palette.text_secondary,
+            ctx.font_sub,
+            ctx.palette.text_secondary,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
         );
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 unsafe fn draw_simple_card(
-    hdc: HDC,
+    ctx: &CardDrawCtx<'_>,
     rect: RECT,
-    scale: f32,
-    palette: &ColorPalette,
-    font_label: windows::Win32::Graphics::Gdi::HFONT,
-    font_sub: windows::Win32::Graphics::Gdi::HFONT,
     title: &str,
     value_text: &str,
     subtitle: &str,
 ) {
     unsafe {
         draw_rounded_box(
-            hdc,
+            ctx.hdc,
             rect,
-            (8.0 * scale).round() as i32,
-            palette.card_bg,
-            palette.card_border,
+            (8.0 * ctx.scale).round() as i32,
+            ctx.palette.card_bg,
+            ctx.palette.card_border,
         );
-        let pad = (10.0 * scale).round() as i32;
+        let pad = (10.0 * ctx.scale).round() as i32;
         let left = rect.left + pad;
         let right = rect.right - pad;
-        let top = rect.top + (6.0 * scale).round() as i32;
-        let title_h = (18.0 * scale).round() as i32;
+        let top = rect.top + (6.0 * ctx.scale).round() as i32;
+        let title_h = (18.0 * ctx.scale).round() as i32;
 
         draw_text(
-            hdc,
+            ctx.hdc,
             title,
             RECT {
                 left,
                 top,
-                right: right - (90.0 * scale).round() as i32,
+                right: right - (90.0 * ctx.scale).round() as i32,
                 bottom: top + title_h,
             },
-            font_label,
-            palette.text_primary,
+            ctx.font_label,
+            ctx.palette.text_primary,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
         );
         draw_text(
-            hdc,
+            ctx.hdc,
             value_text,
             RECT {
-                left: right - (120.0 * scale).round() as i32,
+                left: right - (120.0 * ctx.scale).round() as i32,
                 top,
                 right,
                 bottom: top + title_h,
             },
-            font_label,
-            palette.accent_normal,
+            ctx.font_label,
+            ctx.palette.accent_normal,
             DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
         );
         draw_text(
-            hdc,
+            ctx.hdc,
             subtitle,
             RECT {
                 left,
-                top: top + title_h + (2.0 * scale).round() as i32,
+                top: top + title_h + (2.0 * ctx.scale).round() as i32,
                 right,
-                bottom: rect.bottom - (4.0 * scale).round() as i32,
+                bottom: rect.bottom - (4.0 * ctx.scale).round() as i32,
             },
-            font_sub,
-            palette.text_secondary,
+            ctx.font_sub,
+            ctx.palette.text_secondary,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
         );
     }
