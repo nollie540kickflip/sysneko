@@ -17,7 +17,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use pcinfo::icon::{
-    CAT_FRAME_COUNT, ICON_SIZE, TrayIconStyle, render_cat_frame_rgba, render_tray_icon_rgba,
+    CAT_FRAME_COUNT, ICON_SIZE, LoadTier, TrayIconStyle, render_cat_frame_rgba,
+    render_tray_icon_rgba,
 };
 use pcinfo::theme::ThemeMode;
 use crate::ui::{
@@ -30,7 +31,7 @@ pub struct TrayIcon {
     hwnd: HWND,
     cat_icons: [HICON; CAT_FRAME_COUNT],
     gauge_icon: HICON,
-    cached_theme: ThemeMode,
+    cached_tier: LoadTier,
     added: bool,
 }
 
@@ -42,13 +43,14 @@ impl TrayIcon {
         taskbar_theme: ThemeMode,
         tooltip: &str,
     ) -> Self {
-        let cat_icons = build_cat_icon_cache(taskbar_theme);
+        let tier = LoadTier::from_percent(load_percent);
+        let cat_icons = build_cat_icon_cache(tier);
         let gauge_icon = create_load_hicon(load_percent, taskbar_theme).unwrap_or_default();
         let mut tray = Self {
             hwnd,
             cat_icons,
             gauge_icon,
-            cached_theme: taskbar_theme,
+            cached_tier: tier,
             added: false,
         };
         let initial_icon = match style {
@@ -89,8 +91,9 @@ impl TrayIcon {
         taskbar_theme: ThemeMode,
         tooltip: &str,
     ) {
-        if self.cached_theme != taskbar_theme {
-            self.rebuild_cat_cache(taskbar_theme);
+        let tier = LoadTier::from_percent(load_percent);
+        if self.cached_tier != tier {
+            self.rebuild_cat_cache(tier);
         }
 
         let icon = match style {
@@ -118,8 +121,9 @@ impl TrayIcon {
         taskbar_theme: ThemeMode,
         tooltip: &str,
     ) {
-        if self.cached_theme != taskbar_theme {
-            self.rebuild_cat_cache(taskbar_theme);
+        let tier = LoadTier::from_percent(load_percent);
+        if self.cached_tier != tier {
+            self.rebuild_cat_cache(tier);
         }
         let icon = match style {
             TrayIconStyle::Cat => self.cat_icons[cat_frame % CAT_FRAME_COUNT],
@@ -134,13 +138,13 @@ impl TrayIcon {
         self.add_to_shell(icon, tooltip);
     }
 
-    fn rebuild_cat_cache(&mut self, taskbar_theme: ThemeMode) {
+    fn rebuild_cat_cache(&mut self, tier: LoadTier) {
         for icon in &mut self.cat_icons {
             destroy_hicon(*icon);
             *icon = HICON::default();
         }
-        self.cat_icons = build_cat_icon_cache(taskbar_theme);
-        self.cached_theme = taskbar_theme;
+        self.cat_icons = build_cat_icon_cache(tier);
+        self.cached_tier = tier;
     }
 
     fn add_to_shell(&mut self, icon: HICON, tooltip: &str) {
@@ -233,10 +237,10 @@ impl Drop for TrayIcon {
     }
 }
 
-fn build_cat_icon_cache(taskbar_theme: ThemeMode) -> [HICON; CAT_FRAME_COUNT] {
+fn build_cat_icon_cache(tier: LoadTier) -> [HICON; CAT_FRAME_COUNT] {
     let mut cache = [HICON::default(); CAT_FRAME_COUNT];
     for (i, slot) in cache.iter_mut().enumerate() {
-        let rgba = render_cat_frame_rgba(i, taskbar_theme);
+        let rgba = render_cat_frame_rgba(i, tier);
         *slot = create_hicon_from_rgba(&rgba, ICON_SIZE as i32, ICON_SIZE as i32)
             .unwrap_or_default();
     }

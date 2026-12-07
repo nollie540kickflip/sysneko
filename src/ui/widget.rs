@@ -9,11 +9,12 @@ use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateCompatibleBitmap,
-    CreateCompatibleDC, CreateFontW, CreatePen, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH,
-    DeleteDC, DeleteObject, DrawTextW, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER,
-    EndPaint, FF_SWISS, FillRect, HDC, InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID,
-    RoundRect, SRCCOPY, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt, CLEARTYPE_QUALITY,
+    CLIP_DEFAULT_PRECIS, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
+    CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DeleteDC, DeleteObject,
+    DrawTextW, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, EndPaint, FF_SWISS,
+    FillRect, HDC, InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RoundRect, SRCCOPY,
+    SelectObject, SetBkMode, SetDIBitsToDevice, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -30,7 +31,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use pcinfo::format::{format_bytes, format_speed, format_temperature};
 use pcinfo::icon::{
-    CAT_FRAME_COUNT, CAT_GRID_SIZE, TrayIconStyle, calculate_animation_interval_ms, cat_frame_grid,
+    CAT_FRAME_COUNT, CAT_GRID_SIZE, LoadTier, TrayIconStyle, calculate_animation_interval_ms,
+    render_cat_frame_pixels,
 };
 use pcinfo::metrics::{StorageInfo, SystemSnapshot};
 use pcinfo::metrics::windows::CollectorHandle;
@@ -654,40 +656,62 @@ fn point_in_rect(pt: POINT, r: RECT) -> bool {
 }
 
 unsafe fn draw_cat_sprite(
-    hdc: HDC,
+    ctx: &CardDrawCtx<'_>,
     frame_index: usize,
     origin_x: i32,
     origin_y: i32,
     target_size: i32,
-    color: Rgb,
+    cpu_load: f32,
 ) {
-    let grid = cat_frame_grid(frame_index);
-    let brush = unsafe { CreateSolidBrush(COLORREF(color.to_colorref())) };
-    let grid_f = CAT_GRID_SIZE as f32;
-    let size_f = target_size as f32;
+    let size = target_size.max(1) as usize;
+    let tier = LoadTier::from_percent(cpu_load);
+    let grid = render_cat_frame_pixels(frame_index, tier);
+    let bg = ctx.palette.background;
 
-    for (gy, &row_bits) in grid.iter().enumerate() {
-        let y0 = origin_y + ((gy as f32 * size_f) / grid_f).floor() as i32;
-        let y1 = origin_y + (((gy + 1) as f32 * size_f) / grid_f).ceil() as i32;
-        for gx in 0..CAT_GRID_SIZE {
-            if (row_bits & (1u16 << (15 - gx))) != 0 {
-                let x0 = origin_x + ((gx as f32 * size_f) / grid_f).floor() as i32;
-                let x1 = origin_x + (((gx + 1) as f32 * size_f) / grid_f).ceil() as i32;
-                let cell = RECT {
-                    left: x0,
-                    top: y0,
-                    right: x1.max(x0 + 1),
-                    bottom: y1.max(y0 + 1),
-                };
-                unsafe {
-                    FillRect(hdc, &cell, brush);
-                }
-            }
+    // Nearest-neighbor upscale of the 16x16 8-bit palette sprite onto the widget background
+    let mut bgra = vec![0u8; size * size * 4];
+    for py in 0..size {
+        let gy = (py * CAT_GRID_SIZE) / size;
+        for px in 0..size {
+            let gx = (px * CAT_GRID_SIZE) / size;
+            let color = grid[gy * CAT_GRID_SIZE + gx].unwrap_or(bg);
+            let idx = (py * size + px) * 4;
+            bgra[idx] = color.b;
+            bgra[idx + 1] = color.g;
+            bgra[idx + 2] = color.r;
+            bgra[idx + 3] = 255;
         }
     }
 
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: size as i32,
+            biHeight: -(size as i32), // top-down DIB
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    // SAFETY: `bgra` holds exactly `size * size * 4` bytes matching the 32bpp top-down `bmi`.
     unsafe {
-        let _ = DeleteObject(brush);
+        SetDIBitsToDevice(
+            ctx.hdc,
+            origin_x,
+            origin_y,
+            size as u32,
+            size as u32,
+            0,
+            0,
+            0,
+            size as u32,
+            bgra.as_ptr() as *const c_void,
+            &bmi,
+            DIB_RGB_COLORS,
+        );
     }
 }
 
@@ -788,22 +812,17 @@ unsafe fn draw_header(
     cpu_load: f32,
     pinned: bool,
 ) -> (i32, RECT) {
-    let header_h = (26.0 * ctx.scale).round() as i32;
-    let cat_size = (22.0 * ctx.scale).round() as i32;
-    let cat_color = if cpu_load >= 70.0 {
-        ctx.palette.load_color(cpu_load)
-    } else {
-        ctx.palette.text_primary
-    };
+    let header_h = (28.0 * ctx.scale).round() as i32;
+    let cat_size = (28.0 * ctx.scale).round() as i32;
 
     unsafe {
         draw_cat_sprite(
-            ctx.hdc,
+            ctx,
             cat_frame,
             pad,
             y + (header_h - cat_size) / 2,
             cat_size,
-            cat_color,
+            cpu_load,
         );
 
         draw_text(
